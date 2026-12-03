@@ -81,6 +81,8 @@ class Engine:
                 raise ValueError('任务已经完成')
             if job['state'] not in {'failed', 'interrupted', 'paused', 'awaiting_review', 'submission_unknown'}:
                 raise ValueError('当前任务不需要继续')
+            if job['tool'] == 'background' and job['options'].get('scene_mode') != 'product':
+                raise ValueError('请新建商品定制计划。旧版布景任务保存的素材仍可在直播间合成中使用')
             details = dict(job.get('details') or {})
             changes = {}
             if remote_job_id:
@@ -89,7 +91,7 @@ class Engine:
                 if job['tool'] == 'qwen_image' and not valid_qwen_id(remote_job_id):
                     raise ValueError('请输入造型工作台中的完整 UUID 任务编号')
                 if job['tool'] == 'background' and not valid_background_id(remote_job_id):
-                    raise ValueError('请输入直播布景原工作台的完整任务编号')
+                    raise ValueError('请输入新版 LiveBG 的 32 位批次编号')
                 changes['remote_job_id'] = remote_job_id
             if step_name or task_id:
                 if job['tool'] != 'talking' or not step_name or not task_id:

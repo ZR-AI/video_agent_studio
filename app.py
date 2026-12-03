@@ -71,7 +71,7 @@ def _artifact_image_key(item: dict) -> str | None:
     return None
 
 
-def _probe(base, endpoint, *, required_fields=()):
+def _probe(base, endpoint, *, required_fields=(), field_group=None):
     session = requests.Session()
     session.trust_env = False
     try:
@@ -80,6 +80,8 @@ def _probe(base, endpoint, *, required_fields=()):
             return False
         if required_fields:
             payload = response.json()
+            if field_group and isinstance(payload, dict):
+                payload = payload.get(field_group)
             return isinstance(payload, dict) and all(payload.get(key) is True for key in required_fields)
         return True
     except (requests.RequestException, ValueError):
@@ -145,7 +147,8 @@ def create_app(settings: Settings | None = None, *, planner=None, adapters=None,
         qwen_image = not check_tools or _probe(settings.qwen_image_url, '/api/health', required_fields=('connected',))
         portrait_image = not check_tools or _probe(settings.portrait_image_url, '/api/settings',
                                                    required_fields=('deepseek_configured', 'runninghub_configured'))
-        background = not check_tools or _probe(settings.background_url, '/api/meta')
+        background = not check_tools or _probe(settings.background_url, '/api/sticker-studio/config',
+                                               field_group='providers', required_fields=('runninghub',))
         return [
             dict(id='product', label='商品广告', description='商品图生成广告、生活片或多视角特写', available=product,
                  reason='' if product else '请启动原商品视频服务（默认端口 8008）'),
@@ -157,8 +160,8 @@ def create_app(settings: Settings | None = None, *, planner=None, adapters=None,
                  available=qwen_image, reason='' if qwen_image else '请检查造型工作台（8190）和本机 ComfyUI'),
             dict(id='portrait_image', label='文字生人像', description='按文字生成坐姿正面半身人像，支持批量出图',
                  available=portrait_image, reason='' if portrait_image else '请检查人像灵感工坊（8009）和服务的 API 配置'),
-            dict(id='background', label='直播布景', description='用商品图生成直播间整图和分层素材',
-                 available=background, reason='' if background else '请检查 LiveBG 服务及 BACKGROUND_STUDIO_URL 配置'),
+            dict(id='background', label='直播布景', description='新版 LiveBG 商品定制，生成竖屏背景、商品前景与贴片',
+                 available=background, reason='' if background else '请检查新版 LiveBG 服务及其 RunningHub、DeepSeek 配置'),
         ]
 
     def public_asset(a):
@@ -230,7 +233,8 @@ def create_app(settings: Settings | None = None, *, planner=None, adapters=None,
     def composition_sources(identity: str):
         store.get('sessions', identity)
         scenes, people = sources(store, identity)
-        return {'scenes': [dict(id=key, label=item.label, date=item.date) for key, item in scenes.items()],
+        return {'scenes': [dict(id=key, label=item.label, date=item.date, job_id=item.job_id, group=item.group)
+                           for key, item in scenes.items()],
                 'people': [dict(id=key, label=item.label, date=item.date, kind=item.kind) for key, item in people.items()]}
 
     @app.post('/api/sessions/{identity}/composition/preview')
@@ -286,6 +290,8 @@ def create_app(settings: Settings | None = None, *, planner=None, adapters=None,
         existing = next((j for j in store.list('jobs', plan['session_id']) if j['plan_id'] == identity), None)
         if existing:
             return public_job(existing)
+        if plan['tool'] == 'background' and plan['options'].get('scene_mode') != 'product':
+            raise HTTPException(409, '这是旧版布景计划，请重新发送需求以使用新版商品定制')
         tool = next((t for t in tools_status() if t['id'] == plan['tool']), None)
         if not tool or not tool['available']:
             raise HTTPException(409, (tool or {}).get('reason') or '计划尚未选择可用工具')

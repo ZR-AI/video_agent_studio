@@ -1,10 +1,10 @@
 """Exercise the image workflows through the workbench API."""
-from hashlib import sha256
 from io import BytesIO
 from uuid import uuid4
+from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 import pytest
 import requests
 
@@ -33,6 +33,17 @@ def png_response():
     buffer = BytesIO()
     Image.new('RGB', (8, 12), 'white').save(buffer, format='PNG')
     return response(chunks=[buffer.getvalue()])
+
+
+def test_legacy_background_plan_requires_a_new_plan(workbench):
+    client, app, _, _ = workbench
+    identity = session(client)
+    proposal = {'id': 'old-background-plan', 'session_id': identity, 'tool': 'background',
+                'options': {'scene_mode': 'reference'}, 'ready': True, 'asset_ids': {}}
+    app.state.store.put('plans', proposal)
+    reply = execute(client, proposal['id'])
+    assert reply.status_code == 409 and '旧版布景计划' in reply.json()['detail']
+    assert app.state.store.list('jobs', identity) == []
 
 
 def test_reuse_selected_result_for_look_and_talking_even_if_batch_order_changes(workbench):
@@ -188,121 +199,112 @@ def test_qwen_ambiguous_submission_requires_existing_job_binding(workbench):
     assert len(submitted) == 1
 
 
-def background_png(color):
+def _png(image):
     buffer = BytesIO()
-    Image.new('RGBA', (128, 192), color).save(buffer, 'PNG')
+    image.save(buffer, 'PNG')
     return buffer.getvalue()
 
 
+def _background_zip():
+    background = Image.new('RGB', (1440, 2560), 'gray')
+    foreground = Image.new('RGBA', background.size)
+    ImageDraw.Draw(foreground).rectangle((420, 2000, 1020, 2530), fill='red')
+    whole = background.copy()
+    whole.paste(foreground, mask=foreground.getchannel('A'))
+    data = BytesIO()
+    with ZipFile(data, 'w') as archive:
+        archive.writestr('ai-preview.png', _png(whole))
+        archive.writestr('ai-background.png', _png(background))
+        archive.writestr('overlay.png', _png(foreground))
+        # This separately exported cropped cutout must never replace the full-canvas overlay.
+        archive.writestr('components/scene_fg.png', _png(Image.new('RGBA', (16, 24), 'red')))
+    return data.getvalue()
+
+
 @pytest.mark.parametrize('outcome', ['done', 'partial', 'lost_receipt'])
-def test_background_reuses_only_whole_scene_and_keeps_layers(workbench, outcome):
+def test_background_material_kits_keep_new_layers_and_support_composition(workbench, outcome):
     client, app, settings, monkeypatch = workbench
     identity = session(client)
-    proposal = plan(client, identity, '用两张商品图做素材布景。商品名：衬衫；标语：夏日轻装')
+    count = 3 if outcome == 'partial' else 1
+    request = (f'用两张商品图做直播布景，生成{count}套。使用阶梯展台。'
+               '风格：暖色木质。主标题：夏日轻装。副标题：轻薄透气')
+    proposal = plan(client, identity, request)
     assert proposal['tool'] == 'background' and not proposal['ready']
-    assert upload(client, identity, 'scene').status_code == 400
     for color in ('red', 'blue'):
-        assert upload(client, identity, 'product', color + '.png', background_png(color)).status_code == 200
-    original_scene = upload(client, identity, 'scene', 'studio.png', background_png('white')).json()
+        product = _png(Image.new('RGB', (128, 192), color))
+        upload_result = upload(client, identity, 'product', color + '.png', product)
+        assert upload_result.status_code == 200
     proposal = plan(client, identity, '继续')
-    assert proposal['ready'] and proposal['asset_ids']['scene'] == original_scene['id']
+    assert proposal['ready']
+    assert set(proposal['asset_ids']) == {'product', 'product_2'}
+    assert proposal['options']['scene_mode'] == 'product'
+    assert proposal['options']['count'] == count
 
-    remote = '1126_120000_a12f'
-    product_id, scene_id = 'a' * 10, 'b' * 16
-    prefix = f'/out/jobs/{remote}'
-    issued = []
-    transparent = background_png((255, 0, 0, 0))
-    whole = background_png('gray')
+    remote = uuid4().hex
+    upload_id = uuid4().hex
+    prefix = '/api/sticker-studio'
+    issued, exports, uploaded = [], [], []
+    zip_data = _background_zip()
 
     def backend(self, method, url, **kwargs):
         assert url.startswith(settings.background_url)
         path = url.removeprefix(settings.background_url)
-        if method == 'POST' and path == '/api/upload':
-            assert kwargs['data'] == {'scene_mode': 'reference'}
-            colors = []
+        if method == 'GET' and path == f'{prefix}/config':
+            return response({'source': 'runninghub', 'providers': {'runninghub': True}})
+        if method == 'POST' and path == f'{prefix}/product-images':
             for field, (_, file, mime) in kwargs['files']:
                 assert field == 'files' and mime == 'image/png'
                 with Image.open(file) as image:
-                    colors.append(image.getpixel((0, 0)))
-            assert colors == [(255, 0, 0), (0, 0, 255)]
-            return response({'id': product_id})
-        if method == 'POST' and path == '/api/scene-reference':
-            assert kwargs['files']['file'][2] == 'image/png'
-            return response({'id': scene_id})
-        if method == 'POST' and path == '/api/generate':
-            issued.append(kwargs['json'])
+                    uploaded.append(image.getpixel((0, 0)))
+            return response({'upload_id': upload_id, 'images': []})
+        if method == 'POST' and path == f'{prefix}/jobs':
+            issued.append(kwargs['params'])
             if outcome == 'lost_receipt':
                 raise requests.Timeout()
-            return response({'job_id': remote})
-        if method == 'GET' and path == f'/api/job/{remote}':
-            layers = [] if outcome == 'partial' else [{'fg': f'{prefix}/fg.png', 'bg': f'{prefix}/bg.png'}]
-            return response({'id': remote, 'scene_mode': 'reference', 'status': 'partial' if outcome == 'partial' else 'done',
-                             'results': [{'url': f'{prefix}/01_reference.png'}], 'layers': layers})
-        assert method == 'GET' and path in {f'{prefix}/{name}.png' for name in ('fg', 'bg', '01_reference')}
-        return response(chunks=[transparent if path.endswith('/fg.png') else whole])
+            return response({'id': remote}, 202)
+        if method == 'GET' and path == f'{prefix}/jobs/{remote}':
+            kits = [{'id': 'kit-1', 'status': 'done'}]
+            kits.extend({'id': f'kit-{index}', 'status': 'error'} for index in range(2, count + 1))
+            return response({'id': remote, 'mode': 'product', 'status': 'done', 'count': count, 'kits': kits})
+        assert method == 'POST' and path == f'{prefix}/jobs/{remote}/kit-1/render'
+        assert kwargs['params'] == {'format': 'zip'} and kwargs['stream']
+        exports.append(kwargs['json'])
+        archive = response(chunks=[zip_data[:128], zip_data[128:]])
+        archive.headers = {'Content-Type': 'application/zip'}
+        return archive
 
     monkeypatch.setattr(requests.Session, 'request', backend)
-    identity_job = execute(client, proposal['id']).json()['id']
+    job = execute(client, proposal['id']).json()
     if outcome == 'lost_receipt':
-        wait_job(client, app, identity_job, ('submission_unknown',))
-        resume = f'/api/jobs/{identity_job}/resume'
+        wait_job(client, app, job['id'], ('submission_unknown',))
+        resume = f'/api/jobs/{job["id"]}/resume'
         assert client.post(resume, json={}).status_code == 409
         assert client.post(resume, json={'remote_job_id': 'abc'}).status_code == 409
         assert client.post(resume, json={'remote_job_id': remote}).status_code == 200
-    saved = wait_job(client, app, identity_job)
-    assert issued == [{'id': product_id, 'scene_id': scene_id, 'scene_mode': 'reference',
-                       'lang': 'zh', 'name': '衬衫', 'slogan': '夏日轻装'}]
+    saved = wait_job(client, app, job['id'])
+    assert uploaded == [(255, 0, 0), (0, 0, 255)]
+    assert issued == [{'provider': 'runninghub', 'count': count, 'product_upload_id': upload_id,
+                       'style_note': '暖色木质', 'display_layout': 'tiered', 'include_backdrop': True,
+                       'include_foreground': True}]
+    assert exports == [{'copy': {'headline': '夏日轻装', 'subhead': '轻薄透气'}}]
     assert saved['remote_job_id'] == remote
-    scene, *layers = saved['artifacts']
-    assert scene['reuse_role'] == 'scene'
-    selection = client.post(scene['reference_url']).json()
-    assert selection['role'] == 'scene'
-    assert client.post(scene['reference_url']).json()['id'] == selection['id']
-    assert plan(client, identity, '使用新素材继续')['asset_ids']['scene'] == selection['id']
-    assert not plan(client, identity, '口播文案：开播了！', tool='talking')['ready']
-
+    assert len(saved['artifacts']) == 3
+    layers = {item['scene_layer']: item for item in saved['artifacts']}
+    assert set(layers) == {'scene', 'background', 'foreground'}
+    assert {item['scene_group'] for item in layers.values()} == {'kit-1'}
+    suffix = ' 1' if count == 3 else ''
+    assert layers['scene']['label'] == f'直播间整图{suffix}'
+    assert layers['background']['label'] == f'干净背景{suffix}'
+    assert layers['foreground']['label'] == f'透明商品与贴片{suffix}'
+    assert layers['scene']['composition_ready'] is True
+    for layer in ('background', 'foreground'):
+        assert 'reference_url' not in layers[layer]
+    foreground = client.get(layers['foreground']['url'] + '?download=true')
+    with Image.open(BytesIO(foreground.content)) as image:
+        assert image.size == (1440, 2560)
+        assert image.getchannel('A').getextrema() == (0, 255)
+        assert image.getpixel((720, 2200)) == (255, 0, 0, 255)
+    assert len(client.get(f'/api/sessions/{identity}/composition').json()['scenes']) == 1
     if outcome == 'partial':
-        assert not layers and saved['quality_status'] == 'needs_review'
-        assert '缺少配套分层' in saved['details']['quality_note']
-    else:
-        assert [a['label'] for a in layers] == ['干净背景', '透明前景']
-        assert all('reference_url' not in layer for layer in layers)
-        with Image.open(BytesIO(client.get(layers[1]['url'] + '?download=true').content)) as image:
-            assert image.getchannel('A').getextrema() == (0, 0)
-        local_fg = app.state.store.get('jobs', identity_job)['artifacts'][-1]['path']
-        key = sha256(local_fg.encode()).hexdigest()
-        assert client.post(f'/api/jobs/{identity_job}/artifacts/{key}/reference').status_code == 400
-
-
-@pytest.mark.parametrize(('mode', 'label'), [('booth', 'AI 电商展台'), ('scene', 'AI 实景房间')])
-def test_background_automatic_modes_use_existing_product_and_fetch_matching_layers(workbench, mode, label):
-    client, app, settings, monkeypatch = workbench
-    identity = session(client)
-    upload(client, identity)
-    proposal = plan(client, identity, f'用商品图做{label}，暖调横屏、主播偏左，生成两张')
-    assert proposal['ready'] and set(proposal['asset_ids']) == {'product'}
-    remote = '1126_120001_a12f'
-    background, foreground = f'/fg-split/{"a" * 16}_bg.png', f'/fg-split/{"a" * 16}_fg.png'
-
-    def backend(self, method, url, **kwargs):
-        assert url.startswith(settings.background_url)
-        path = url.removeprefix(settings.background_url)
-        if method == 'POST' and path == '/api/upload':
-            assert kwargs['data'] == {'scene_mode': mode}
-            return response({'id': 'a' * 10})
-        if method == 'POST' and path == '/api/generate':
-            assert kwargs['json'] == {'id': 'a' * 10, 'scene_mode': mode, 'lang': 'zh', 'count': 2,
-                                      'aspect': 'landscape', 'styles': ['warm'], 'host_side': 'left', 'stick': False}
-            return response({'job_id': remote})
-        if path == f'/api/job/{remote}':
-            return response({'id': remote, 'scene_mode': mode, 'status': 'done',
-                             'results': [{'error': 'failed'}, {'url': f'/out/jobs/{remote}/02_warm.png'}]})
-        if path == f'/api/assets/{remote}':
-            return response({'layers': [{'name': 'unrelated.png', 'bg': '/ignore', 'fg': '/ignore'},
-                                        {'name': '02_warm.png', 'bg': background + '?v=3', 'fg': foreground + '?v=3'}]})
-        assert method == 'GET' and path in {f'/out/jobs/{remote}/02_warm.png', background, foreground}
-        return png_response()
-
-    monkeypatch.setattr(requests.Session, 'request', backend)
-    job = wait_job(client, app, execute(client, proposal['id']).json()['id'])
-    assert len(job['artifacts']) == 3 and '1/2' in job['details']['quality_note']
+        assert saved['quality_status'] == 'needs_review'
+        assert saved['details']['quality_note']

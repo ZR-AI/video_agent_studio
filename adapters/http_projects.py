@@ -102,12 +102,12 @@ def _get(session, url, ctx) -> dict:
         raise AdapterError('读取本地后端失败，已有任务可继续查询') from None
 
 
-def _post(session, url, ctx, *, data=None, files=None, json=None, headers=None) -> dict:
+def _post(session, url, ctx, *, data=None, files=None, json=None, headers=None, params=None) -> dict:
     ctx.check_cancelled()
     ctx.update(submission_intent=True)
     try:
         response = session.post(
-            url, data=data, files=files, json=json, headers=headers,
+            url, data=data, files=files, json=json, headers=headers, params=params,
             timeout=_timeout(ctx), allow_redirects=False,
         )
         with response:

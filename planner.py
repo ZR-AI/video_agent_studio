@@ -77,16 +77,13 @@ class PortraitImageOptions(BaseModel):
 
 class BackgroundOptions(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    scene_mode: Literal['reference', 'booth', 'scene'] = 'reference'
+    scene_mode: Literal['product'] = 'product'
     product_count: int = Field(default=1, ge=1, le=5)
-    lang: Literal['zh', 'zh-TW', 'en', 'fil', 'ja', 'ko', 'ru', 'de', 'it', 'ar', 'th', 'vi',
-                  'id', 'ms', 'fr', 'pt', 'es'] = 'zh'
-    name: str = Field(default='', max_length=96)
-    slogan: str = Field(default='', max_length=48)
-    aspect: Literal['portrait', 'landscape'] = 'portrait'
-    style: Literal['premium', 'bright', 'warm', 'tech', 'guochao', 'minimal'] = 'premium'
-    host_side: Literal['center', 'left', 'right'] = 'center'
-    count: int = Field(default=1, ge=1, le=4)
+    count: Literal[1, 3] = 1
+    display_layout: Literal['auto', 'hanging', 'floor_ground', 'basket_drape', 'floating_clean', 'tiered', 'fan'] = 'auto'
+    style_note: str = Field(default='', max_length=120)
+    headline: str = Field(default='', max_length=60)
+    subhead: str = Field(default='', max_length=80)
 
 
 class Draft(BaseModel):
@@ -119,11 +116,10 @@ options仅允许 pipeline(workflow/myhuman), region(east_asia/southeast_asia/wes
 custom_region, style(elegant/sexy/casual/office/fashion/custom),custom_style,background(green/white/blue/gray/black/auto/custom),custom_color(六位HEX)，
 aspect(3:4/4:3/9:16/16:9/6:13/13:6/3:4-hd/4:3-hd),notes(补充偏好最多600字),count(1..10)。默认workflow、东亚、优雅、绿幕、3:4、1张。
 默认背景可按需求调整，出图通过RunningHub计费。用户仅说“生成图片”且目的不明确时先澄清工具，不将生图误选为动作或商品视频。
-background: 商品图生成直播布景素材。默认素材布景(scene_mode=reference)，还需要带桌台的布景参考图，画幅沿用参考图，只出1张，尝试输出整图、干净背景、透明前景。
-明确要求 AI 电商展台(booth)或 AI 实景房间(scene)时，无须布景参考图。options仅允许scene_mode、product_count(1..5，使用本会话最近的N张商品图，默认1)、
-lang(zh/zh-TW/en/fil/ja/ko/ru/de/it/ar/th/vi/id/ms/fr/pt/es，默认zh)；素材布景可填写name(商品名，96字内)、slogan(标语，48字内)，保持用户措辞；
-展台/实景才使用aspect(portrait/landscape)、style(premium/bright/warm/tech/guochao/minimal)、host_side(center/left/right)、count(1..4)。
-该工具不生成主播也不合成视频。生成口播再合成布景是多步请求；口播/动作迁移/广告工具目前没有独立布景输入。
+background: 新版 LiveBG 商品定制，输入1–5张商品图，每套输出9:16整图、干净背景及已定位的透明商品和贴片。options仅允许scene_mode(product)、product_count(1..5，取会话最近N张商品图，默认1)、
+count(1或3，默认1套)、display_layout(auto/hanging/floor_ground/basket_drape/floating_clean/tiered/fan)、style_note(视觉偏好，120字内)、
+headline(主标题，60字内)、subhead(副标题，80字内)。标语写到headline，原样保留用户文案。横屏或要求沿用某张场景图的构图时请说明新版商品定制的输入与画幅，确认是否接受。
+用户要把已有主播与布景合成时，指引在完成的布景结果点击“用于直播间合成”，选同一会话的人物素材。合成是独立步骤。口播/动作迁移/广告工具本身没有独立布景输入。
 素材会由程序根据角色绑定，你不能指定文件路径、URL、API、密钥、节点或工作流ID。你只能看到素材名称/角色/格式，不能假装看过实际画面。
 动作输出比例由原工作流和驱动视频决定，不能通过aspect修改。用户已选择的工具优先；auto时根据意图选择，不能确定用clarify。素材缺失由程序检查，不必重复问。
 用户说“继续/改为竖屏/10秒”时继承前一计划的其他内容。不要声称已经生成或提交。questions仅用于额外必要信息。
@@ -178,7 +174,7 @@ class Planner:
         text = messages[-1]['content']
         tool = selected
         if tool == 'auto':
-            if re.search(r'直播.{0,4}(?:布景|背景|场景)|生成直播间(?!口播|广告|视频)|背景素材|布景素材|素材布景|电商展台|实景房间|LiveBG', text, re.I):
+            if re.search(r'直播.{0,4}(?:布景|背景|场景)|生成直播间(?!口播|广告|视频)|背景素材|布景素材|素材布景|电商展台|实景房间|商品贴片|LiveBG', text, re.I):
                 tool = 'clarify' if re.search(r'生成.{0,8}(?:口播视频|广告视频|动作视频)|合成.{0,6}视频', text) else 'background'
             elif re.search(r'造型工作台|Qwen|H3\s*Image|换装|换衣|改发型|换发型|换姿势|图生图|参考图造型', text, re.I):
                 tool = 'qwen_image' if not re.search(r'口播|视频|动作迁移', text) else 'clarify'
@@ -269,32 +265,29 @@ class Planner:
 
 
 def _background_rules(text: str, options: dict) -> dict:
-    for label, mode in {'素材布景': 'reference', '布景参考图': 'reference', '实景房间': 'scene', '展台': 'booth'}.items():
-        if label in text:
-            if mode != options.get('scene_mode', 'reference'):
-                for field in ('count', 'name', 'slogan'):
-                    options.pop(field, None)
-            options['scene_mode'] = mode
-            break
+    if options.get('scene_mode') != 'product':
+        options = {'scene_mode': 'product', 'product_count': options.get('product_count', 1)}
     for key, pattern in {
         'product_count': r'(\d+|[一二两三四五六七八九十])\s*(?:张|个|件)\s*商品',
-        'count': r'(?:生成|出|做)\s*(\d+|[一二两三四五六七八九十])\s*张(?!\s*商品)',
+        'count': r'(?:生成|出|做)\s*(\d+|[一二两三四五六七八九十])\s*(?:套|张(?!\s*商品))',
     }.items():
         if match := re.search(pattern, text):
             number = match.group(1)
             options[key] = int(number) if number.isascii() else '一二三四五六七八九十'.index(number.replace('两', '二')) + 1
-    for key, pattern in {'name': r'商品名[称]?\s*[:：]\s*([^\n；;，。]+)', 'slogan': r'标语\s*[:：]\s*([^\n；;]+)'}.items():
+    for key, pattern in {
+        'headline': r'(?:主标题|(?<!副)标题|标语)\s*[:：]\s*([^\n；;。]+)',
+        'subhead': r'副标题\s*[:：]\s*([^\n；;。]+)',
+        'style_note': r'(?:风格|视觉偏好)\s*[:：]\s*([^\n；;。]+)',
+    }.items():
         if match := re.search(pattern, text):
             options[key] = match.group(1).strip().strip('“”"')
-    if options.get('scene_mode', 'reference') == 'reference':
-        return options
-    for key, values in {
-        'aspect': {'横屏': 'landscape', '16:9': 'landscape', '竖屏': 'portrait', '9:16': 'portrait'},
-        'style': {'暖调': 'warm', '明亮': 'bright', '科技': 'tech', '国潮': 'guochao', '极简': 'minimal', '高级': 'premium'},
-        'host_side': {'偏左': 'left', '偏右': 'right', '居中': 'center'},
-    }.items():
-        if value := next((v for k, v in values.items() if k in text), None):
-            options[key] = value
+    layouts = {'智能陈列': 'auto', '自动陈列': 'auto', '悬挂': 'hanging', '落地': 'floor_ground',
+               '篮筐': 'basket_drape', '托盘': 'basket_drape', '悬浮': 'floating_clean',
+               '阶梯': 'tiered', '错层': 'tiered', '扇形': 'fan'}
+    if layout := next((value for name, value in layouts.items() if name in text), None):
+        options['display_layout'] = layout
+    if 'style_note' not in options and re.search(r'暖调|极简|国潮|科技感|复古|高级感|清新', text):
+        options['style_note'] = text[:120]
     return options
 
 
@@ -371,20 +364,6 @@ def finalize(draft: dict, assets: list[dict], settings: Settings) -> dict:
             missing.append(f'请上传 {count} 张商品图。')
         for index, item in enumerate(reversed(products), start=1):
             bindings['product' if index == 1 else f'product_{index}'] = item['id']
-        if options['scene_mode'] == 'reference':
-            if scene := available.get('scene'):
-                bindings['scene'] = scene['id']
-            else:
-                missing.append('请上传带桌台的布景参考图。')
-            if options['count'] != 1:
-                missing.append('素材布景每次生成一张整图，请改为生成 1 张。')
-            for field in ('aspect', 'style', 'host_side'):
-                options.pop(field)
-        else:
-            if options['name'] or options['slogan']:
-                missing.append('自定义商品名或标语请使用素材布景，并上传带桌台的布景参考图。')
-            for field in ('name', 'slogan'):
-                options.pop(field)
     if tool == 'clarify' and not missing:
         missing.append('请选择一种图片或视频制作任务。')
     steps = {'product': ['商品识别与分镜策划', 'H3 视频生成', '下载成片'],
@@ -392,7 +371,7 @@ def finalize(draft: dict, assets: list[dict], settings: Settings) -> dict:
              'motion': ['驱动视频切段', '动作视频生成', '拼接并执行所选质检', '下载成片'],
              'qwen_image': ['准备造型参考图', '排队执行本地 ComfyUI 工作流', '保存生成图片'],
              'portrait_image': ['为每张人像设计独立造型', '通过 RunningHub 生成图片', '保存生成图片'],
-             'background': ['识别商品与布景', '生成直播间整图', '保存整图与可用分层'],
+             'background': ['分析商品与陈列方式', '生成背景、商品前景与贴片', '导入整图和可合成的同尺寸图层'],
              'clarify': []}[tool]
     return dict(tool=tool, title=draft['title'], summary=draft['summary'], options=options,
                 asset_ids=bindings, missing=list(dict.fromkeys(missing)), warnings=warnings,

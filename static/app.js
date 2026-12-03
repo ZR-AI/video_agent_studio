@@ -12,18 +12,19 @@
     motion: "例如：让参考图里的角色复现驱动视频的动作…",
     qwen_image: "例如：把参考人物换成通勤造型，生成两张…",
     portrait_image: "例如：生成两张白底、3:4 的坐姿人像…",
-    background: "例如：用两张商品图和布景参考图生成直播间…"
+    background: "例如：用两张商品图做直播布景，暖色调，阶梯错层陈列…"
   };
-  const PRIMARY_OPTIONS = new Set(["aspect", "ratio", "seconds", "count", "model", "backend", "background", "region", "style", "pipeline", "scene_mode", "product_count"]);
+  const PRIMARY_OPTIONS = new Set(["aspect", "ratio", "seconds", "count", "model", "backend", "background", "region", "style", "pipeline", "scene_mode", "product_count", "display_layout"]);
   const OPTION_LABELS = { duration: "时长", duration_seconds: "时长（秒）", total_seconds: "时长（秒）", seconds: "时长（秒）", aspect: "画幅", aspect_ratio: "画幅", resolution: "分辨率", style: "风格", prompt: "生成提示词", positive_prompt: "画面要求", motion_prompt: "动作要求", script: "口播文案", text: "文案", quality_audit_enabled: "自动质检", quality_enabled: "自动质检", quality_audit_max_rounds: "最多修复轮数", quality_max_rounds: "最多修复轮数", segment_seconds: "分段时长（秒）", generation_mode: "生成模式", seam_transition_mode: "接缝方式", voice: "音色", voice_enabled: "更换音色", language: "语言", title: "标题", workflow: "工作流", workflow_preset: "生成规格", max_parallel_segments: "片段并发数", pipeline: "商品呈现", sound: "声音", creative_mode: "创作类型", notes: "补充要求", backend: "生成引擎", video_mode: "视频模式" };
   const OPTION_VALUES = { pipeline: { direct: "直接生成", multiview: "多视角参考" }, sound: { music: "背景音乐", ambient: "环境音", silent: "静音" }, creative_mode: { auto: "自动选择", ad: "广告", lifestyle: "生活场景", studio: "棚拍" }, generation_mode: { independent: "独立片段", continuous: "连续动作" }, seam_transition_mode: { rife: "帧插值", minimax_h3_all: "H3 过渡", minimax_h3: "H3 过渡", flf2v_all: "首尾帧过渡" }, backend: { wan: "WanAnimate2", h3_action: "MiniMax H3" }, video_mode: { legacy: "标准", two_pass: "两阶段", veda_two_pass: "两阶段（VEDA）", latent_two_pass: "两阶段（Latent）" } };
   Object.assign(OPTION_LABELS, { model: "模型", instruction: "造型要求", ratio: "画幅", count: "张数", parallel: "并行生成", randomize: "图库随机参考", background: "背景", region: "地域风格", custom_region: "自定义地域", custom_style: "自定义穿搭", custom_color: "背景颜色" });
-  Object.assign(OPTION_LABELS, { scene_mode: "布景方式", product_count: "商品图张数", host_side: "主播留位", lang: "标语语言", name: "商品名", slogan: "标语", hold_product: "手持商品" });
+  Object.assign(OPTION_LABELS, { scene_mode: "布景方式", product_count: "商品图张数", host_side: "主播留位", lang: "标语语言", name: "商品名", slogan: "标语", hold_product: "手持商品", display_layout: "商品陈列", style_note: "风格要求", headline: "主标题", subhead: "副标题" });
   Object.assign(OPTION_VALUES, {
     model: { qwen: "Qwen Image 2.1", "h3-image": "MiniMax H3 Image" },
     pipeline: { ...OPTION_VALUES.pipeline, workflow: "双阶段人像工作流", myhuman: "MYHuman 应用" },
     style: { elegant: "端庄优雅", sexy: "性感时尚", casual: "清新日常", office: "知性通勤", fashion: "高级时装", custom: "自定义", premium: "高级感", bright: "明亮", warm: "暖调", tech: "科技", guochao: "国潮", minimal: "极简" },
-    scene_mode: { reference: "素材布景", booth: "AI 电商展台", scene: "AI 实景房间" },
+    scene_mode: { product: "商品定制", reference: "素材布景", booth: "AI 电商展台", scene: "AI 实景房间" },
+    display_layout: { auto: "AI 智能匹配", hanging: "自然悬挂", floor_ground: "落地直立", basket_drape: "篮筐或托盘软陈列", floating_clean: "纯商品无展台", tiered: "阶梯错层", fan: "扇形陈列" },
     host_side: { center: "居中", left: "偏左", right: "偏右" },
     aspect: { portrait: "竖屏 9:16", landscape: "横屏 16:9" },
     lang: { zh: "简体中文", "zh-TW": "繁体中文", en: "英语", fil: "菲律宾语", ja: "日语", ko: "韩语", ru: "俄语", de: "德语", it: "意大利语", ar: "阿拉伯语", th: "泰语", vi: "越南语", id: "印尼语", ms: "马来语", fr: "法语", pt: "葡萄牙语", es: "西班牙语" },
@@ -238,7 +239,9 @@
     for (const [key, value] of options) {
       const row = element("div", "option-row");
       const display = Array.isArray(value) ? value.map((item) => OPTION_VALUES[key]?.[item] || item).join("、") : OPTION_VALUES[key]?.[value] || stringify(value);
-      const label = key === "pipeline" && plan.tool === "portrait_image" ? "生图工作流" : OPTION_LABELS[key] || key;
+      let label = OPTION_LABELS[key] || key;
+      if (key === "pipeline" && plan.tool === "portrait_image") label = "生图工作流";
+      if (key === "count" && plan.tool === "background" && plan.options.scene_mode === "product") label = "套数";
       row.append(element("dt", "option-name", label), element("dd", "option-value", display));
       (PRIMARY_OPTIONS.has(key) ? rows : additional).append(row);
     }
@@ -263,7 +266,7 @@
     if (/\.(mp3|wav|m4a|ogg|flac)(\?|$)/i.test(url)) return "audio";
     return "file";
   }
-  function renderArtifacts(artifacts) {
+  function renderArtifacts(artifacts, job) {
     const group = element("div", "artifacts");
     const seen = new Set();
     for (const item of artifacts) {
@@ -308,6 +311,11 @@
         button.dataset.referenceUrl = referenceUrl;
         button.dataset.reuseRole = role;
         controls.append(button);
+      }
+      if (job.tool === "background" && job.state === "completed" && artifact.scene_layer === "scene" && artifact.composition_ready && artifact.scene_group) {
+        const compose = actionButton("用于直播间合成", () => openComposition({ jobId: job.id, group: artifact.scene_group }));
+        compose.disabled = !state.settings?.composition_available;
+        controls.append(compose);
       }
       if (controls.childElementCount) block.append(controls);
       group.append(block);
@@ -365,7 +373,7 @@
     if (job.error) card.append(element("p", "job-error", readableError(job.error)));
     const previews = listValue(job.details?.preview_artifacts || job.details?.frame_artifacts, ["artifacts", "items"]);
     const artifacts = [...previews, ...listValue(job.artifacts)];
-    if (artifacts.length) card.append(renderArtifacts(artifacts));
+    if (artifacts.length) card.append(renderArtifacts(artifacts, job));
     const qualityLabels = { passed: "质检通过", approved: "质检通过", failed: "质检未通过，请复核结果", needs_review: "结果需要人工复核", review_required: "结果需要人工复核", pending: "等待质检", warning: "质检发现问题，请复核结果" };
     const qualityNote = job.details?.quality_note || qualityLabels[job.quality_status];
     if (qualityNote) {
@@ -515,9 +523,10 @@
     $("composition-stage").classList.toggle("preview-outdated", !!composition?.image && composition.shown !== signature);
     return { options, seconds, signature };
   }
-  async function openComposition() {
+  async function openComposition(selectedScene = null) {
     if (!state.current || !state.settings?.composition_available) return;
     const dialog = $("composition-dialog");
+    if (dialog.open) return;
     const draft = { url: `/api/sessions/${encodeURIComponent(state.current.id)}/composition`, people: [], busy: true };
     composition = draft;
     $("composition-form").reset();
@@ -536,6 +545,12 @@
         return new Option(text, item.id);
       }) : [new Option(label, "")];
       scene.append(...choices(catalog.scenes, "暂无已分层布景"));
+      const preferred = selectedScene && catalog.scenes.find((item) => item.job_id === selectedScene.jobId && item.group === selectedScene.group);
+      if (preferred) scene.value = preferred.id;
+      else if (selectedScene && catalog.scenes.length) {
+        scene.prepend(new Option("请选择直播布景", ""));
+        scene.value = "";
+      }
       for (const [kind, label] of [["video", "口播或动作视频"], ["image", "人物图"]]) {
         const items = draft.people.filter((item) => item.kind === kind);
         if (!items.length) continue;
@@ -543,7 +558,8 @@
         group.append(...choices(items)); person.append(group);
       }
       if (!draft.people.length) person.append(new Option("暂无人物素材", ""));
-      $("composition-status").textContent = !scene.value ? "先生成一套含干净背景和透明前景的直播布景。" :
+      $("composition-status").textContent = selectedScene && !preferred ? "这套布景的分层素材已不可用，可选择其他布景。" :
+        !scene.value ? "先生成一套含干净背景和透明前景的直播布景。" :
         !person.value ? "先生成或添加一张绿幕人物图，或生成人物口播、动作视频。" : "";
     } catch (error) {
       if (composition === draft) $("composition-status").textContent = error.message;
@@ -619,7 +635,7 @@
     finally { state.pollBusy = false; }
   }
   function bindEvents() {
-    $("open-composition").addEventListener("click", openComposition);
+    $("open-composition").addEventListener("click", () => openComposition());
     $("close-composition").addEventListener("click", () => $("composition-dialog").close());
     $("composition-dialog").addEventListener("close", closeComposition);
     $("composition-form").addEventListener("input", () => {

@@ -37,6 +37,8 @@ class Scene:
     date: str
     background: Path
     foreground: Path
+    job_id: str = ''
+    group: str = ''
 
 
 @dataclass(frozen=True)
@@ -83,7 +85,9 @@ def sources(store, session_id):
             for group, pair in pairs.items():
                 if {'background', 'foreground'} <= pair.keys():
                     bg, fg = pair['background'], pair['foreground']
-                    scenes[_key(bg, fg)] = Scene(f'直播布景 {group}', created, bg, fg)
+                    group_id = str(group)
+                    number = group_id.removeprefix('kit-')
+                    scenes[_key(bg, fg)] = Scene(f'直播布景 {number}', created, bg, fg, job['id'], group_id)
         elif job['tool'] in ('talking', 'motion', 'portrait_image', 'qwen_image'):
             kind = 'video' if job['tool'] in ('talking', 'motion') else 'image'
             for item in items:
